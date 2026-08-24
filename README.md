@@ -4,7 +4,7 @@ SmartDoc AI converts static documents into searchable, summarized, and source-at
 
 ## Key highlights
 - Tech: Python (FastAPI) backend, Angular 16 frontend
-- Document formats: PDF, DOCX, RTF, XLSX
+- Document formats: PDF, DOCX, RTF,  XLSX 
 - AI: Pluggable provider (OpenAI/Groq/Gemini) via BYOK (.env)
 
 ## Summary
