@@ -1,166 +1,226 @@
-<mat-toolbar color="primary" class="glass-effect main-toolbar">
-  <mat-icon class="logo-icon">psychology</mat-icon>
-  <span class="gradient-text" style="--primary-color: #fff; --secondary-color: #e0e7ff;">SmartDoc AI</span>
-  <span class="spacer"></span>
-</mat-toolbar>
+<header class="topbar">
+  <button type="button" class="brand" (click)="scrollTo('top')" aria-label="SmartDoc AI, back to top">
+    <span class="brand-mark"><mat-icon>description</mat-icon></span> SmartDoc AI
+  </button>
+  <nav class="topnav" aria-label="Main">
+    <button type="button" (click)="scrollTo('how')">How it works</button>
+    <button type="button" (click)="scrollTo('features')">Features</button>
+    <button type="button" (click)="scrollTo('privacy')">Privacy</button>
+  </nav>
+  <button type="button" class="icon-btn" (click)="toggleTheme()"
+    [attr.aria-label]="darkMode ? 'Switch to light mode' : 'Switch to dark mode'">
+    <mat-icon>{{ darkMode ? 'light_mode' : 'dark_mode' }}</mat-icon>
+  </button>
+</header>
 
-<div class="main-container">
-  <!-- Hero Section -->
-  <header class="hero-section">
-    <h1 class="gradient-text">Transform Documents into Insights</h1>
-    <p>Analyze up to 5 documents simultaneously (Max 10MB each).</p>
-  </header>
+<main id="main" class="page">
+  <section class="desk" [class.done]="result">
+    @if (!result) {
+      <div class="intro">
+        <h1>Skip to the part that matters.</h1>
+        <p>Drop in a report, contract or spreadsheet. Get a summary, then ask it questions and see the page each
+          answer came from.</p>
+      </div>
+    }
 
-  <div class="analyzer-grid">
-    <!-- Left Column: Upload & QA -->
-    <div class="left-panel">
-      <!-- Upload Card -->
-      <mat-card class="premium-card upload-card">
-        <mat-card-header>
-          <mat-card-title>Analyze New Document</mat-card-title>
-        </mat-card-header>
-        <mat-card-content>
-          <!-- Tone Selection -->
-          <mat-form-field appearance="outline" class="full-width mb-2">
-            <mat-label>Analysis Tone</mat-label>
-            <mat-select [(value)]="selectedTone">
-              <mat-option *ngFor="let tone of tones" [value]="tone.value">
-                {{ tone.label }}
-              </mat-option>
-            </mat-select>
-          </mat-form-field>
+    <!-- Upload -->
+    <div class="board" [class.dragging]="isDragging" (dragover)="handleDragOver($event)"
+      (dragleave)="handleDragLeave($event)" (drop)="handleDrop($event)">
+      <button type="button" class="drop" (click)="fileInput.click()" [disabled]="analyzing">
+        <mat-icon>add</mat-icon>
+        <span class="drop-text">
+          <strong>{{ selectedFiles.length ? 'Add more files' : 'Choose files or drop them here' }}</strong>
+          <span>PDF, Word, Excel or RTF. Up to {{ MAX_DOCS }} files, 10 MB each.</span>
+        </span>
+      </button>
+      <input #fileInput type="file" (change)="onFileSelected($event)" accept=".pdf,.docx,.rtf,.xlsx" hidden multiple>
 
-          <!-- Added Drag and Drop Bindings -->
-          <div class="drop-zone" (click)="fileInput.click()" (dragover)="handleDragOver($event)"
-            (dragleave)="handleDragLeave($event)" (drop)="handleDrop($event)" [class.active]="isDragging">
-            <mat-icon class="upload-icon">cloud_upload</mat-icon>
-            <p>Drag & drop files or <span>browse</span></p>
-            <input #fileInput type="file" (change)="onFileSelected($event)" accept=".pdf,.docx,.rtf,.xlsx,.xls"
-              style="display: none" multiple>
-          </div>
-
-          <!-- Selected Files Chips/List -->
-          <div class="selected-files-list mt-2" *ngIf="selectedFiles.length > 0">
-            <div *ngFor="let file of selectedFiles; let i = index" class="file-chip glass-effect">
-              <mat-icon>description</mat-icon>
+      @if (selectedFiles.length > 0) {
+        <ul class="files">
+          @for (file of selectedFiles; track file; let i = $index) {
+            <li>
               <span class="file-name">{{ file.name }}</span>
-              <button mat-icon-button (click)="removeFile(i)" [disabled]="analyzing">
+              <button type="button" class="icon-btn" (click)="removeFile(i)" [disabled]="analyzing"
+                [attr.aria-label]="'Remove ' + file.name">
                 <mat-icon>close</mat-icon>
               </button>
-            </div>
-          </div>
+            </li>
+          }
+        </ul>
+      }
 
-          <!-- Sequential Progress Indicator -->
-          <div class="progress-info mt-3" *ngIf="analyzing">
-            <div class="progress-header">
-              <p class="status-text">
-                <mat-spinner diameter="20"></mat-spinner>
-                <span *ngIf="!analyzingSummary">
-                  Processing: <strong>{{ currentProcessingFile }}</strong>
-                  ({{ processedCount + 1 }}/{{ selectedFiles.length }})
-                </span>
-                <span *ngIf="analyzingSummary">
-                  Generating Final Summary... ({{ processedCount }}/{{ selectedFiles.length }})
-                </span>
-              </p>
-              <button mat-button color="warn" (click)="cancelAnalysis()">
-                <mat-icon>stop</mat-icon> CANCEL
-              </button>
-            </div>
-            <mat-progress-bar mode="determinate"
-              [value]="(processedCount / selectedFiles.length) * 100"></mat-progress-bar>
-          </div>
-        </mat-card-content>
-        <mat-card-actions align="end">
-          <button mat-stroked-button color="warn" *ngIf="selectedFiles.length > 0"
-            (click)="selectedFiles = []; result = null;" [disabled]="analyzing">
-            CLEAR ALL
-          </button>
-          <button mat-flat-button color="accent" [disabled]="selectedFiles.length === 0 || analyzing"
-            (click)="analyze()">
-            <mat-icon>rocket_launch</mat-icon> {{ analyzing ? 'ANALYZING...' : 'ANALYZE DOCUMENTS' }}
-          </button>
-        </mat-card-actions>
-      </mat-card>
+      <fieldset class="tones" [disabled]="analyzing">
+        <legend>Summary style</legend>
+        @for (tone of tones; track tone.value) {
+          <label [class.on]="selectedTone === tone.value">
+            <input type="radio" name="tone" [value]="tone.value" [(ngModel)]="selectedTone" [disabled]="analyzing">
+            {{ tone.label }}
+          </label>
+        }
+      </fieldset>
 
-      <!-- QA Card (Hidden until analyzed) -->
-      <mat-card class="premium-card qa-card" *ngIf="result">
-        <mat-card-header>
-          <mat-card-title>Ask Anything</mat-card-title>
-        </mat-card-header>
-        <mat-card-content>
-          <mat-form-field appearance="outline" class="full-width">
-            <mat-label>Ask a question about your documents...</mat-label>
-            <button mat-icon-button matPrefix (click)="qaFileInput.click()">
-              <mat-icon>attach_file</mat-icon>
-            </button>
-            <input #qaFileInput type="file" (change)="onFileSelected($event)" accept=".pdf,.docx,.rtf,.xlsx,.xls"
-              style="display: none" multiple>
+      <div class="actions">
+        <button type="button" class="btn primary" [disabled]="selectedFiles.length === 0 || analyzing"
+          (click)="analyze()">
+          {{ analyzing ? 'Reading…' : 'Analyze' }}
+        </button>
+        @if (selectedFiles.length > 0) {
+          <button type="button" class="btn ghost" (click)="clearAll()" [disabled]="analyzing">Clear all</button>
+        }
+      </div>
 
-            <input matInput [(ngModel)]="question" (keyup.enter)="askQuestion()">
-            <button mat-icon-button matSuffix (click)="askQuestion()" [disabled]="asking">
-              <mat-icon>send</mat-icon>
-            </button>
-          </mat-form-field>
+      @if (analyzing) {
+        <div class="progress" role="status">
+          <div class="stripes"></div>
+          Reading and summarizing {{ selectedFiles.length }} document(s). Long files can take a minute.
+        </div>
+      }
 
-          <div class="answer-box glass-effect" *ngIf="answer">
-            <mat-icon>auto_awesome</mat-icon>
-            <p>{{ answer }}</p>
-          </div>
-        </mat-card-content>
-      </mat-card>
+      <p class="note">
+        Files are kept in memory for this session only and never saved to disk. Their text is sent to an AI provider.
+      </p>
     </div>
+  </section>
 
-    <!-- Right Column: Results -->
-    <div class="right-panel" *ngIf="result">
-      <mat-card class="premium-card result-card">
-        <mat-card-header>
-          <div mat-card-avatar class="result-avatar">
-            <mat-icon>description</mat-icon>
+  @if (result) {
+    <div class="results">
+      <!-- Summary -->
+      <article class="panel">
+        <div class="panel-head">
+          <h2>Summary</h2>
+          <div class="tools">
+            <button type="button" class="icon-btn" title="Download as PDF" aria-label="Download as PDF"
+              (click)="exportPDF()"><mat-icon>picture_as_pdf</mat-icon></button>
+            <button type="button" class="icon-btn" title="Download as text" aria-label="Download as text"
+              (click)="exportTXT()"><mat-icon>file_download</mat-icon></button>
+            <button type="button" class="icon-btn" title="Copy summary" aria-label="Copy summary"
+              (click)="copySummary()"><mat-icon>content_copy</mat-icon></button>
+            <button type="button" class="icon-btn" title="Rewrite in the selected style"
+              aria-label="Rewrite in the selected style" (click)="summarize()" [disabled]="analyzing">
+              <mat-icon>refresh</mat-icon></button>
           </div>
-          <mat-card-title>{{ result.filename }}</mat-card-title>
-          <mat-card-subtitle>Analysis Complete</mat-card-subtitle>
-        </mat-card-header>
+        </div>
+        <p class="facts">
+          {{ totalWords() | number }} words, about {{ readingMinutes() }} min to read in full.
+        </p>
+        <p class="summary-text">{{ result.summary }}</p>
 
-        <mat-card-content>
-          <div class="summary-section">
-            <div class="section-header">
-              <h3><mat-icon>auto_awesome</mat-icon> AI Summary</h3>
-              <div class="header-actions">
-                <button mat-icon-button color="primary" matTooltip="Export as PDF" (click)="exportPDF()">
-                  <mat-icon>picture_as_pdf</mat-icon>
-                </button>
-                <button mat-icon-button color="primary" matTooltip="Export as TXT" (click)="exportTXT()">
-                  <mat-icon>file_download</mat-icon>
-                </button>
-                <button mat-icon-button color="primary" matTooltip="Copy Summary" (click)="copySummary()">
-                  <mat-icon>content_copy</mat-icon>
-                </button>
-                <button mat-icon-button color="primary" matTooltip="Regenerate Summary" (click)="summarize()"
-                  [disabled]="analyzing">
-                  <mat-icon>refresh</mat-icon>
-                </button>
-              </div>
+        @if (result.takeaways.length > 0) {
+          <h3>Key takeaways</h3>
+          <ul class="takeaways">
+            @for (takeaway of result.takeaways; track $index) {
+              <li>{{ takeaway }}</li>
+            }
+          </ul>
+        }
+
+        <h3>Files</h3>
+        <ul class="doc-list">
+          @for (d of result.documents; track $index) {
+            <li>
+              <span class="file-name">{{ d.filename }}</span>
+              <span class="doc-meta">{{ unitLabel(d.filename, d.units) }}, {{ d.words | number }} words</span>
+            </li>
+          }
+        </ul>
+      </article>
+
+      <!-- Chat -->
+      <section class="panel chat" aria-label="Ask your documents">
+        <div class="panel-head">
+          <h2>Ask your documents</h2>
+          @if (messages.length > 0) {
+            <div class="tools">
+              <button type="button" class="icon-btn" title="Save chat" aria-label="Save chat" (click)="downloadChat()">
+                <mat-icon>file_download</mat-icon></button>
+              <button type="button" class="icon-btn" title="Clear chat" aria-label="Clear chat" (click)="clearChat()"
+                [disabled]="asking"><mat-icon>delete</mat-icon></button>
             </div>
-            <p class="summary-text">{{ result.summary }}</p>
-          </div>
+          }
+        </div>
 
-          <mat-divider></mat-divider>
+        <div class="chat-log" #chatLog role="log" aria-live="polite" tabindex="0" aria-label="Conversation">
+          @if (messages.length === 0) {
+            <p class="facts">Every answer shows where it came from. Start with one of these, or type your own.</p>
+            <div class="suggestions">
+              @for (q of suggestedQuestions; track q) {
+                <button type="button" (click)="askSuggested(q)" [disabled]="asking">{{ q }}</button>
+              }
+            </div>
+          }
+          @for (m of messages; track m) {
+            <div class="message" [class.user]="m.role === 'user'">
+              @if (m.pending) {
+                <div class="stripes" role="status" aria-label="Looking for the answer"></div>
+              } @else {
+                <p>{{ m.text }}</p>
+                @if (m.role === 'assistant') {
+                  <div class="sources">
+                    @for (s of m.sources; track s) {
+                      <button type="button" class="source" [class.on]="expandedSource === s"
+                        [attr.aria-expanded]="expandedSource === s" (click)="toggleSource(s)">
+                        {{ sourceLabel(s) }}
+                      </button>
+                    }
+                    <button type="button" class="icon-btn" title="Copy answer" aria-label="Copy answer"
+                      (click)="copyAnswer(m)"><mat-icon>content_copy</mat-icon></button>
+                  </div>
+                  @if (expandedSource && m.sources?.includes(expandedSource)) {
+                    <blockquote>{{ expandedSource.quote }}</blockquote>
+                  }
+                }
+              }
+            </div>
+          }
+        </div>
 
-          <div class="insights-section mt-3" *ngIf="result.takeaways && result.takeaways.length > 0">
-            <h3><mat-icon>lightbulb</mat-icon> Executive Highlights</h3>
-            <ul class="takeaways-list">
-              <li *ngFor="let takeaway of result.takeaways">
-                <mat-icon>check_circle_outline</mat-icon>
-                <span>{{ takeaway }}</span>
-              </li>
-            </ul>
-          </div>
-        </mat-card-content>
-      </mat-card>
+        <form class="ask" (ngSubmit)="askQuestion()">
+          <input type="text" name="question" [(ngModel)]="question" maxlength="2000" autocomplete="off"
+            placeholder="Type a question" aria-label="Your question">
+          <button type="submit" class="btn primary" [disabled]="asking || !question.trim()">Ask</button>
+        </form>
+      </section>
     </div>
-  </div>
+  }
 
+  <section id="how" class="block">
+    <h2>How it works</h2>
+    <ol class="line">
+      @for (step of steps; track step.title; let i = $index) {
+        <li>
+          <span class="stop">{{ i + 1 }}</span>
+          <h3>{{ step.title }}</h3>
+          <p>{{ step.text }}</p>
+        </li>
+      }
+    </ol>
+  </section>
 
+  <section id="features" class="block split">
+    <h2>What you get</h2>
+    <dl>
+      @for (f of features; track f.title) {
+        <div>
+          <dt>{{ f.title }}</dt>
+          <dd>{{ f.text }}</dd>
+        </div>
+      }
+    </dl>
+  </section>
 
-</div>
+  <section id="privacy" class="block split">
+    <h2>Where your files go</h2>
+    <p>
+      Uploaded files are read and held in server memory, and dropped after one hour without activity. They are never
+      written to disk. To write the summary, the full text is sent to the AI provider chosen by whoever runs this
+      server. To answer a question, only the summary and a few passages are sent. Don't upload anything you may not
+      share with that provider.
+    </p>
+  </section>
+</main>
+
+<footer class="footer">
+  <span>&copy; {{ year }} SmartDoc AI</span>
+  <a [href]="repoUrl" target="_blank" rel="noopener">GitHub</a>
+  <a [href]="repoUrl + '/issues'" target="_blank" rel="noopener">Report a problem</a>
+</footer>

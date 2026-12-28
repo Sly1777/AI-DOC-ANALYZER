@@ -5,12 +5,14 @@ frontend/dist/
 frontend/.angular/
 
 # Python
-backend/__pycache__/
-backend/*.pyc
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
 backend/venv/
 backend/.venv/
 .env
-backend/.env
+
 
 # Database (Removed, but for safety)
 *.db
