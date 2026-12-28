@@ -1,57 +1,46 @@
 import { TestBed } from '@angular/core/testing';
-import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
-import { DocumentService } from './document.service';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { Analysis, DocumentService } from './document.service';
 
 describe('DocumentService', () => {
   let service: DocumentService;
   let http: HttpTestingController;
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ imports: [HttpClientTestingModule] });
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
     service = TestBed.inject(DocumentService);
     http = TestBed.inject(HttpTestingController);
   });
 
   afterEach(() => http.verify());
 
-  it('uploads all files in a single request', () => {
-    const a = new File(['a'], 'a.pdf');
-    const b = new File(['b'], 'b.docx');
+  it('uploads files one by one, then summarizes all passages together in order', () => {
+    let result: Analysis | undefined;
+    service.analyze([new File(['a'], 'a.pdf'), new File(['b'], 'b.docx')], 'detailed').subscribe(r => result = r);
 
-    service.createSession([a, b], 'detailed').subscribe(res => {
-      expect(res.sessionId).toBe('abc');
+    const part = (filename: string) => ({
+      document: { filename, units: 1, words: 1 }, chunks: [{ filename, location: '', text: filename }]
     });
+    const uploads = http.match('/api/documents');
+    expect(uploads.length).toBe(2);
+    uploads[1].flush(part('b.docx'));
+    uploads[0].flush(part('a.pdf'));
 
-    const req = http.expectOne('/api/sessions');
-    expect(req.request.method).toBe('POST');
-    const body = req.request.body as FormData;
-    expect(body.getAll('files').length).toBe(2);
-    expect(body.get('tone')).toBe('detailed');
-    req.flush({ sessionId: 'abc', filenames: ['a.pdf', 'b.docx'], documents: [], chunkCount: 2, summary: 's', takeaways: [] });
+    const req = http.expectOne('/api/summarize');
+    expect(req.request.body.tone).toBe('detailed');
+    expect(req.request.body.chunks.map((c: { text: string }) => c.text)).toEqual(['a.pdf', 'b.docx']);
+    req.flush({ summary: 's', takeaways: ['t'] });
+    expect(result?.summary).toBe('s');
+    expect(result?.documents.map(d => d.filename)).toEqual(['a.pdf', 'b.docx']);
+    expect(result?.chunks.length).toBe(2);
   });
 
-  it('asks a question within the session', () => {
-    service.ask('abc', 'When?').subscribe(res => {
-      expect(res.sources[0].location).toBe('p. 4');
-    });
-
-    const req = http.expectOne('/api/sessions/abc/ask');
-    expect(req.request.method).toBe('POST');
-    expect(req.request.body).toEqual({ question: 'When?' });
-    req.flush({ answer: 'March [1]', sources: [{ filename: 'r.pdf', location: 'p. 4', quote: 'March' }] });
-  });
-
-  it('re-summarizes with the chosen tone', () => {
-    service.summarize('abc', 'simplified').subscribe();
-    const req = http.expectOne('/api/sessions/abc/summarize');
-    expect(req.request.body).toEqual({ tone: 'simplified' });
-    req.flush({ summary: 's', takeaways: [] });
-  });
-
-  it('deletes the session', () => {
-    service.deleteSession('abc').subscribe();
-    const req = http.expectOne('/api/sessions/abc');
-    expect(req.request.method).toBe('DELETE');
-    req.flush(null);
+  it('does not ask for a summary when a file cannot be read', () => {
+    let failed = false;
+    service.analyze([new File(['a'], 'a.pdf')], 'executive').subscribe({ error: () => failed = true });
+    http.expectOne('/api/documents').flush({ detail: 'bad' }, { status: 422, statusText: 'x' });
+    http.expectNone('/api/summarize');
+    expect(failed).toBeTrue();
   });
 });

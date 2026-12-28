@@ -33,7 +33,8 @@ SUMMARY_WORKERS = 4
 TOP_K = 6
 
 # Limits that keep one upload from exhausting memory, CPU or the AI budget.
-MAX_TEXT_CHARS = 600_000  # about 100,000 words per session
+MAX_TEXT_CHARS = 600_000  # about 100,000 words
+TOO_MUCH_TEXT = f"Too much text to analyze at once (limit: {MAX_TEXT_CHARS:,} characters)."
 MAX_PDF_PAGES = 500
 MAX_PDF_SECONDS = 90
 MAX_UNZIPPED_BYTES = 100 * 1024 * 1024
@@ -65,7 +66,7 @@ def parse_document(content: bytes, filename: str) -> list[Page]:
 
 def check_text_size(chars: int) -> None:
     if chars > MAX_TEXT_CHARS:
-        raise ExtractionError(f"Too much text to analyze at once (limit: {MAX_TEXT_CHARS:,} characters).")
+        raise ExtractionError(TOO_MUCH_TEXT)
 
 
 def _check_unzipped_size(content: bytes, filename: str) -> None:

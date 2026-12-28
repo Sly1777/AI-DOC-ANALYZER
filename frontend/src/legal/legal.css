@@ -1,0 +1,43 @@
+/* Shared by privacy.html and terms.html, which are plain pages outside the Angular app. */
+@font-face {
+  font-family: 'Archivo Variable';
+  src: url('/fonts/archivo-latin-standard-normal.woff2') format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --ground: #f6f7f7;
+  --ink: #14171a;
+  --muted: #4c5359;
+  --link: #0b4bb3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root { --ground: #191c1f; --ink: #eef0f1; --muted: #a9b1b7; --link: #8fbcff; }
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 1.05rem/1.65 'Archivo Variable', 'Helvetica Neue', Arial, sans-serif;
+}
+
+header, footer { padding: 20px max(20px, calc((100% - 720px) / 2)); background: #14171a; }
+header a { color: #ffc31f; font-size: 1.15rem; font-stretch: 115%; font-weight: 800; text-decoration: none; }
+footer { display: flex; flex-wrap: wrap; gap: 12px 28px; }
+footer a { color: #f6f7f7; }
+
+main { max-width: 720px; margin: 0 auto; padding: 48px 20px 72px; }
+h1, h2 { font-stretch: 125%; font-weight: 800; line-height: 1.1; letter-spacing: -0.02em; }
+h1 { margin: 0; font-size: clamp(2rem, 1.4rem + 3vw, 3.2rem); }
+h2 { margin: 40px 0 8px; font-size: 1.35rem; }
+p { margin: 0 0 14px; }
+ul { margin: 0 0 14px; padding-left: 22px; }
+li { margin-bottom: 6px; }
+.date { margin-top: 12px; color: var(--muted); }
+main a { color: var(--link); }
+:focus-visible { outline: 3px solid #0b6bff; outline-offset: 2px; }

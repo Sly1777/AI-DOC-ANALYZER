@@ -9,7 +9,6 @@ from reportlab.pdfgen import canvas
 import main
 from ai_service import AIError, ai_service
 from ratelimit import RateLimiter
-from sessions import SessionStore
 
 
 class FakeAI:
@@ -42,7 +41,6 @@ def fake_ai(monkeypatch):
 
 @pytest.fixture
 def client(fake_ai, monkeypatch):
-    monkeypatch.setattr(main, "store", SessionStore(ttl_seconds=3600))
     for name in ("limiter", "daily_limiter"):
         monkeypatch.setattr(main, name, RateLimiter(per_client=1000, total=1000))
     return TestClient(main.app)

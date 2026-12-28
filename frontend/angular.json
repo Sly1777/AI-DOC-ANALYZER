@@ -47,7 +47,17 @@
             "tsConfig": "tsconfig.app.json",
             "assets": [
               "src/favicon.ico",
-              "src/assets"
+              "src/assets",
+              {
+                "glob": "**/*",
+                "input": "src/legal",
+                "output": "/"
+              },
+              {
+                "glob": "archivo-latin-standard-normal.woff2",
+                "input": "node_modules/@fontsource-variable/archivo/files",
+                "output": "/fonts"
+              }
             ],
             "styles": [
               "src/styles.css"
