@@ -1,29 +1,32 @@
-import { Component } from '@angular/core';
-import { DocumentService, AnalysisResult } from './document.service';
+import { Component, ElementRef, OnInit, ViewChild } from '@angular/core';
 import { MatSnackBar } from '@angular/material/snack-bar';
+import { DocumentService, SessionResult, Source } from './document.service';
+
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+  sources?: Source[];
+  pending?: boolean;
+}
 
 @Component({
-  selector: 'app-root',
-  templateUrl: './app.component.html',
-  styleUrls: ['./app.component.css']
+    selector: 'app-root',
+    templateUrl: './app.component.html',
+    styleUrls: ['./app.component.css'],
+    standalone: false
 })
-export class AppComponent {
+export class AppComponent implements OnInit {
   selectedFiles: File[] = [];
   isDragging = false;
   analyzing = false;
-  result: AnalysisResult | null = null;
-
-  // For batch processing status
-  currentProcessingFile = '';
-  processedCount = 0;
-  isCancelled = false;
-  analyzingSummary = false;
+  result: SessionResult | null = null;
 
   MAX_DOCS = 5;
 
   question = '';
   asking = false;
-  answer = '';
+  messages: ChatMessage[] = [];
+  expandedSource: Source | null = null;
 
   selectedTone = 'executive';
   tones = [
@@ -32,10 +35,63 @@ export class AppComponent {
     { value: 'simplified', label: 'Simplified (ELi5)' }
   ];
 
+  readonly year = new Date().getFullYear();
+  readonly repoUrl = 'https://github.com/Sly1777/AI-DOC-ANALYZER';
+  darkMode = false;
+
+  steps = [
+    { icon: 'upload_file', title: 'Upload', text: 'Drop up to 5 PDF, Word, Excel or RTF files.' },
+    { icon: 'auto_awesome', title: 'Summarize', text: 'Get a summary of the whole document and 5 key takeaways.' },
+    { icon: 'forum', title: 'Ask', text: 'Chat with your documents and see exactly where each answer came from.' }
+  ];
+
+  features = [
+    { icon: 'fact_check', title: 'Real citations', text: 'Every answer shows the file, page or sheet, and the quoted passage.' },
+    { icon: 'travel_explore', title: 'Handles long documents', text: 'Only the relevant passages are sent to the AI, so length is no limit.' },
+    { icon: 'lock', title: 'Private by design', text: 'Documents stay in server memory for a short session and are never saved to disk.' },
+    { icon: 'picture_as_pdf', title: 'Export reports', text: 'Download the summary and takeaways as PDF or text.' }
+  ];
+
+  suggestedQuestions = [
+    'What are the key points?',
+    'What deadlines or dates are mentioned?',
+    'Who is mentioned, and in what role?',
+    'What numbers or amounts are mentioned?'
+  ];
+
+  @ViewChild('chatLog') chatLog?: ElementRef<HTMLElement>;
+
   constructor(
     private documentService: DocumentService,
     private snackBar: MatSnackBar
   ) { }
+
+  ngOnInit() {
+    try {
+      this.darkMode = localStorage.getItem('theme') === 'dark';
+    } catch { /* storage can be unavailable */ }
+    this.applyTheme();
+  }
+
+  scrollTo(id: string) {
+    if (id === 'top') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  toggleTheme() {
+    this.darkMode = !this.darkMode;
+    try {
+      localStorage.setItem('theme', this.darkMode ? 'dark' : 'light');
+    } catch { /* storage can be unavailable */ }
+    this.applyTheme();
+  }
+
+  private applyTheme() {
+    document.body.classList.toggle('dark', this.darkMode);
+  }
 
   public handleDragOver(event: DragEvent) {
     event.preventDefault();
@@ -59,11 +115,12 @@ export class AppComponent {
     }
   }
 
-  onFileSelected(event: any) {
+  onFileSelected(event: Event) {
     const target = event.target as HTMLInputElement;
     if (target.files && target.files.length > 0) {
       this.handleFiles(target.files);
     }
+    target.value = '';
   }
 
   private handleFiles(fileList: FileList | File[]) {
@@ -76,30 +133,39 @@ export class AppComponent {
     for (const file of files) {
       if (this.selectedFiles.length >= this.MAX_DOCS) break;
 
-      if (this.checkFile(file)) {
-        // Prevent duplicates
-        if (!this.selectedFiles.some(f => f.name === file.name && f.size === file.size)) {
-          this.selectedFiles.push(file);
-        }
+      if (this.checkFile(file) && !this.selectedFiles.some(f => f.name === file.name && f.size === file.size)) {
+        this.selectedFiles.push(file);
       }
     }
-    this.result = null;
-    this.answer = '';
+    this.resetResult();
   }
 
   removeFile(index: number) {
     this.selectedFiles.splice(index, 1);
-    if (this.selectedFiles.length === 0) {
-      this.result = null;
+    this.resetResult();
+  }
+
+  clearAll() {
+    this.selectedFiles = [];
+    this.resetResult();
+  }
+
+  /** Drops the current analysis (and its server-side session) when the file set changes. */
+  private resetResult() {
+    if (this.result) {
+      this.documentService.deleteSession(this.result.sessionId).subscribe({ error: () => { } });
     }
+    this.result = null;
+    this.messages = [];
+    this.expandedSource = null;
   }
 
   private checkFile(file: File): boolean {
-    const allowed = ['pdf', 'docx', 'rtf', 'xlsx', 'xls'];
+    const allowed = ['pdf', 'docx', 'rtf', 'xlsx'];
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
     if (!allowed.includes(ext)) {
-      this.snackBar.open('Invalid file type! Only PDF, Word, Excel, and RTF are allowed.', 'Close', { duration: 5000 });
+      this.snackBar.open('Invalid file type! Only PDF, Word, Excel (.xlsx), and RTF are allowed.', 'Close', { duration: 5000 });
       return false;
     }
 
@@ -111,103 +177,126 @@ export class AppComponent {
     return true;
   }
 
-  async analyze() {
-    if (this.selectedFiles.length === 0) return;
-
-    this.analyzing = true;
-    this.isCancelled = false;
-    this.processedCount = 0;
-    this.analyzingSummary = false;
-    let combinedText = '';
-    let filenames: string[] = [];
-
-    try {
-      for (const file of this.selectedFiles) {
-        if (this.isCancelled) {
-          this.snackBar.open('Analysis cancelled by user.', 'Close', { duration: 3000 });
-          break;
-        }
-
-        this.currentProcessingFile = file.name;
-        const res = await this.documentService.analyze(file, this.selectedTone).toPromise();
-        if (res) {
-          const cleanName = file.name.replace(/[^\w\s\.-]/gi, '');
-          combinedText += `\n--- Document: ${cleanName} ---\n${res.extractedText}\n`;
-          filenames.push(cleanName);
-          this.processedCount++;
-        }
-      }
-
-      if (!this.isCancelled && combinedText) {
-        this.analyzingSummary = true;
-        this.documentService.summarize(combinedText, this.selectedTone).subscribe({
-          next: (summaryRes) => {
-            this.result = {
-              filename: filenames.join(', '),
-              extractedText: combinedText,
-              summary: summaryRes.summary,
-              takeaways: summaryRes.takeaways
-            };
-            this.analyzing = false;
-            this.analyzingSummary = false;
-            this.snackBar.open(`Processed ${this.processedCount} documents!`, 'Close', { duration: 3000 });
-          },
-          error: (err) => {
-            this.analyzing = false;
-            this.analyzingSummary = false;
-            this.snackBar.open('Error generating final analysis.', 'Close', { duration: 5000 });
-          }
-        });
-      }
-    } catch (err: any) {
-      if (this.isCancelled) return;
-      this.analyzing = false;
-      this.analyzingSummary = false;
-      const errMsg = err.error?.detail || err.message || 'Error during batch analysis';
-      this.snackBar.open(`Error: ${errMsg}`, 'Close', { duration: 10000 });
-    }
+  private errorMessage(err: any, fallback: string): string {
+    return err?.error?.detail || fallback;
   }
 
-  cancelAnalysis() {
-    this.isCancelled = true;
-    this.analyzing = false;
+  analyze() {
+    if (this.selectedFiles.length === 0 || this.analyzing) return;
+
+    this.analyzing = true;
+    this.messages = [];
+    this.documentService.createSession(this.selectedFiles, this.selectedTone).subscribe({
+      next: (res) => {
+        this.result = res;
+        this.analyzing = false;
+        this.snackBar.open(`Processed ${res.filenames.length} document(s)!`, 'Close', { duration: 3000 });
+      },
+      error: (err) => {
+        this.analyzing = false;
+        this.snackBar.open(this.errorMessage(err, 'Error analyzing documents.'), 'Close', { duration: 8000 });
+      }
+    });
   }
 
   summarize() {
     if (!this.result) return;
     this.analyzing = true;
-    this.documentService.summarize(this.result.extractedText, this.selectedTone).subscribe({
+    this.documentService.summarize(this.result.sessionId, this.selectedTone).subscribe({
       next: (res) => {
         if (this.result) {
-          this.result.summary = res.summary;
-          this.result.takeaways = res.takeaways;
+          this.result = { ...this.result, summary: res.summary, takeaways: res.takeaways };
         }
         this.analyzing = false;
         this.snackBar.open('Analysis refreshed!', 'Close', { duration: 3000 });
       },
       error: (err) => {
         this.analyzing = false;
-        this.snackBar.open('Error refreshing analysis.', 'Close', { duration: 3000 });
+        this.snackBar.open(this.errorMessage(err, 'Error refreshing analysis.'), 'Close', { duration: 5000 });
       }
     });
   }
 
-  askQuestion() {
-    if (!this.question || !this.result) return;
+  askSuggested(question: string) {
+    this.question = question;
+    this.askQuestion();
+  }
 
+  askQuestion() {
+    const question = this.question.trim();
+    if (!question || !this.result || this.asking) return;
+
+    this.messages.push({ role: 'user', text: question });
+    const reply: ChatMessage = { role: 'assistant', text: '', pending: true };
+    this.messages.push(reply);
+    this.question = '';
     this.asking = true;
-    this.answer = 'Thinking...';
-    this.documentService.askQuestion(this.result.extractedText, this.question).subscribe({
-      next: (res: { answer: string }) => {
-        this.answer = res.answer;
+    this.scrollChat();
+
+    this.documentService.ask(this.result.sessionId, question).subscribe({
+      next: (res) => {
+        reply.text = res.answer;
+        reply.sources = res.sources;
+        reply.pending = false;
         this.asking = false;
+        this.scrollChat();
       },
-      error: (err: any) => {
-        console.error('[App] Q&A Error:', err);
+      error: (err) => {
+        reply.text = this.errorMessage(err, 'Something went wrong. Please try again.');
+        reply.pending = false;
         this.asking = false;
-        this.answer = '';
-        this.snackBar.open('Error getting answer. Check console logs.', 'Close', { duration: 3000 });
       }
+    });
+  }
+
+  clearChat() {
+    this.messages = [];
+    this.expandedSource = null;
+  }
+
+  copyAnswer(message: ChatMessage) {
+    navigator.clipboard.writeText(message.text).then(() => {
+      this.snackBar.open('Answer copied to clipboard!', 'Close', { duration: 2000 });
+    });
+  }
+
+  downloadChat() {
+    const lines = this.messages
+      .filter(m => !m.pending)
+      .map(m => {
+        if (m.role === 'user') return `Q: ${m.text}`;
+        const sources = (m.sources ?? []).map(s => `  - ${this.sourceLabel(s)}: "${s.quote}"`).join('\n');
+        return `A: ${m.text}` + (sources ? `\n  Sources:\n${sources}` : '');
+      });
+    this.download(lines.join('\n\n'), `${this.exportName}_chat.txt`);
+  }
+
+  totalWords(): number {
+    return (this.result?.documents ?? []).reduce((sum, d) => sum + d.words, 0);
+  }
+
+  readingMinutes(): number {
+    return Math.max(1, Math.round(this.totalWords() / 230));
+  }
+
+  unitLabel(filename: string, units: number): string {
+    const isSheet = filename.toLowerCase().endsWith('.xlsx');
+    const noun = isSheet ? 'sheet' : 'page';
+    return `${units} ${noun}${units === 1 ? '' : 's'}`;
+  }
+
+  sourceLabel(source: Source): string {
+    return source.location ? `${source.filename}, ${source.location}` : source.filename;
+  }
+
+  toggleSource(source: Source) {
+    this.expandedSource = this.expandedSource === source ? null : source;
+  }
+
+  private scrollChat() {
+    setTimeout(() => {
+      const el = this.chatLog?.nativeElement;
+      if (el) el.scrollTop = el.scrollHeight;
     });
   }
 
@@ -218,37 +307,62 @@ export class AppComponent {
     });
   }
 
+  private get exportName(): string {
+    return (this.result?.filenames.join('_') || 'analysis').replace(/[^\w.-]+/g, '_').slice(0, 80);
+  }
+
   async exportPDF() {
     if (!this.result) return;
     const { jsPDF } = await import('jspdf');
     const doc = new jsPDF();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    const margin = 15;
+    const width = doc.internal.pageSize.getWidth() - margin * 2;
+    let y = margin;
 
-    doc.setFontSize(18);
-    doc.text('SmartDoc AI Analysis Report', 10, 10);
+    // Writes wrapped text, adding pages whenever the next line would overflow.
+    const write = (text: string, size: number, bold = false, gap = 2) => {
+      doc.setFontSize(size);
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      const lineHeight = size * 0.5;
+      for (const line of doc.splitTextToSize(text, width) as string[]) {
+        if (y + lineHeight > pageHeight - margin) {
+          doc.addPage();
+          y = margin;
+        }
+        doc.text(line, margin, y);
+        y += lineHeight;
+      }
+      y += gap;
+    };
 
-    doc.setFontSize(12);
-    doc.text(`File: ${this.result.filename}`, 10, 20);
-    doc.text(`Tone: ${this.selectedTone}`, 10, 30);
+    write('SmartDoc AI Analysis Report', 18, true, 4);
+    write(`Files: ${this.result.filenames.join(', ')}`, 11);
+    write(`Tone: ${this.selectedTone}`, 11, false, 6);
+    write('Summary', 14, true);
+    write(this.result.summary, 10, false, 6);
 
-    doc.setFontSize(14);
-    doc.text('Summary:', 10, 40);
-    doc.setFontSize(10);
+    if (this.result.takeaways.length > 0) {
+      write('Executive Takeaways', 14, true);
+      this.result.takeaways.forEach((t, i) => write(`${i + 1}. ${t}`, 10));
+    }
 
-    const splitSummary = doc.splitTextToSize(this.result.summary, 180);
-    doc.text(splitSummary, 10, 50);
-
-    doc.save(`${this.result.filename}_analysis.pdf`);
+    doc.save(`${this.exportName}_analysis.pdf`);
   }
 
   exportTXT() {
     if (!this.result) return;
-    const content = `SmartDoc AI Report\nFile: ${this.result.filename}\n\nSUMMARY:\n${this.result.summary}\n\nEXECUTIVE TAKEAWAYS:\n- ${this.result.takeaways.join('\n- ')}`;
+    const content = `SmartDoc AI Report\nFiles: ${this.result.filenames.join(', ')}\n\nSUMMARY:\n${this.result.summary}\n\nEXECUTIVE TAKEAWAYS:\n- ${this.result.takeaways.join('\n- ')}`;
+    this.download(content, `${this.exportName}_report.txt`);
+  }
+
+  private download(content: string, filename: string) {
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${this.result.filename}_report.txt`;
+    a.download = filename;
     a.click();
+    window.URL.revokeObjectURL(url);
   }
-
 }

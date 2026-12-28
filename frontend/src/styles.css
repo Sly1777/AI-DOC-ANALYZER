@@ -66,3 +66,40 @@ body {
 ::-webkit-scrollbar-thumb:hover {
     background: #94a3b8;
 }
+
+/* Dark theme (toggled by adding .dark to <body>) */
+body.dark {
+    --background-color: #0f172a;
+    --surface-color: #1e293b;
+    --text-primary: #e2e8f0;
+    --text-secondary: #94a3b8;
+    --glass-bg: rgba(30, 41, 59, 0.7);
+    color-scheme: dark;
+}
+
+body.dark .premium-card {
+    border-color: rgba(51, 65, 85, 0.8);
+}
+
+body.dark .glass-effect {
+    border-color: rgba(148, 163, 184, 0.2);
+}
+
+body.dark .mat-mdc-card,
+body.dark .mat-mdc-card-title,
+body.dark .mat-mdc-card-subtitle,
+body.dark .mat-mdc-form-field,
+body.dark .mat-mdc-input-element,
+body.dark .mat-mdc-select-value,
+body.dark .mat-mdc-form-field-label,
+body.dark .mdc-floating-label {
+    color: var(--text-primary) !important;
+}
+
+body.dark ::-webkit-scrollbar-track {
+    background: #1e293b;
+}
+
+body.dark ::-webkit-scrollbar-thumb {
+    background: #475569;
+}

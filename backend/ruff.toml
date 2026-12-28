@@ -1,0 +1,6 @@
+line-length = 120
+extend-exclude = [".venv"]
+
+[lint]
+# FastAPI declares File()/Depends() in argument defaults by design
+ignore = ["B008"]

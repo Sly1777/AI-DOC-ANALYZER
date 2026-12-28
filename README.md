@@ -1,100 +1,104 @@
 # SmartDoc AI
 
-SmartDoc AI converts static documents into searchable, summarized, and source-attributed insights. It pairs a FastAPI + Python backend (document parsing and AI orchestration) with an Angular frontend for a modern interactive experience.
+[![CI](https://github.com/Sly1777/AI-DOC-ANALYZER/actions/workflows/ci.yml/badge.svg)](https://github.com/Sly1777/AI-DOC-ANALYZER/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-## Key highlights
-- Tech: Python (FastAPI) backend, Angular 16 frontend
-- Document formats: PDF, DOCX, RTF, XLSX
-- AI: Pluggable provider (OpenAI/Groq/Gemini) via BYOK (.env)
-
-## Summary
-SmartDoc AI extracts text from documents, generates source-cited summaries, produces five executive takeaways, and answers document-specific questions. It is stateless by design: document contents are kept in memory for each analysis session and are not persisted.
+Upload PDF, Word, Excel or RTF files, get a summary and key takeaways, then chat with your documents. Every answer comes with **real sources** (file, page or sheet, and the quoted passage).
 
 ## Features
-- Parse and extract text from PDF, DOCX, RTF and XLSX files
-- Generate source-cited summaries and extract 5 executive takeaways
-- Context-aware Q&A restricted to the provided document text
-- Minimal architecture — no external document indexing or long-term storage
+- **Whole-document summaries.** Long documents are summarized in parts and combined, so nothing past the first few pages is ignored.
+- **Retrieval-based Q&A.** Documents are split into chunks and ranked with BM25. Only the relevant chunks go to the AI, so there is no document length limit.
+- **Citations.** Answers link to `report.pdf, p. 4` or `budget.xlsx, sheet Q3` with the quoted passage.
+- **Honest "not found".** If nothing relevant is in your documents, the app says so instead of guessing, and makes no AI call.
+- **Private by design.** Documents live in server memory for a limited session (default 1 hour) and are never written to disk.
+- **Bring your own AI.** Any OpenAI-compatible endpoint: Groq, OpenAI, Gemini's OpenAI-compatible URL, and others.
+- **Document insights.** Per-file page or sheet counts, word counts and estimated reading time.
+- **Chat extras.** Suggested questions, copy any answer, save the conversation as text, clear the chat.
+- Light and dark themes, a how-it-works guide, and a privacy notice on the page.
+- Formats: PDF, DOCX, RTF, XLSX (up to 5 files, 10MB each). Export reports as PDF or TXT.
 
-## Architecture Overview
-- Frontend: Angular 16 app (serves UI and calls backend endpoints)
-- Backend: FastAPI service exposing endpoints for upload, summarize, and Q&A
-- AI: Backend calls a configured AI provider using an API key from `.env`
+## How retrieval works
 
-## Requirements
-- Python 3.12+
-- Node.js 16+ and npm
-- Recommended: create a Python virtual environment for the backend
+```mermaid
+flowchart LR
+  U[Upload files] --> P[Parse: page / sheet aware]
+  P --> C[Chunk ~1000 chars + metadata]
+  C --> I[(In-memory BM25 index<br/>per session)]
+  U --> S[Map-reduce summary]
+  Q[Question] --> I
+  I -->|top 6 chunks| A[AI answers from excerpts only]
+  A --> R[Answer + sources + quotes]
+  I -->|no match| N[Not found in documents]
+```
 
-## Quick start — Backend
-1. Open a terminal and create+activate a virtual environment (recommended):
+1. Each file is parsed into pages (PDF page number, Excel sheet, or the whole document for DOCX and RTF).
+2. Pages are split into chunks that keep the filename and location.
+3. A local BM25 keyword index is built per session. No embeddings and no extra API cost.
+4. A question retrieves the top chunks. The AI sees only those, and must cite them by number. The backend maps the numbers back to file, location and quote.
+5. If BM25 finds nothing, or the AI replies `NOT_FOUND`, the user gets a polite "not in your documents" answer.
+
+## Setup
+
+### Docker
+```bash
+cp backend/.env.example backend/.env   # then set AI_PROVIDER_KEY
+docker compose up --build
+```
+Open http://localhost:8080.
+
+### Local
+Requirements: Python 3.12+, Node.js 20+.
 
 ```bash
+# backend (http://localhost:8081)
 cd backend
 python -m venv .venv
-# Windows
-.\.venv\Scripts\activate
-# macOS / Linux
-source .venv/bin/activate
-```
-
-2. Install dependencies and create `.env`:
-
-```bash
-pip install -r requirements.txt
-copy ..\.env.sample .env  # or create .env manually
-```
-
-3. Edit `backend/.env` and set `AI_PROVIDER_KEY` (DO NOT commit this file):
-
-```
-AI_PROVIDER_URL=https://api.groq.com/openai/v1/chat/completions
-AI_PROVIDER_MODEL=llama-3.1-8b-instant
-AI_PROVIDER_KEY=YOUR_API_KEY_HERE
-DATABASE_URL=sqlite:///./doc_analyzer.db
-```
-
-4. Run the backend (development):
-
-```bash
+.\.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env              # then set AI_PROVIDER_KEY
 python main.py
-# or using uvicorn
-uvicorn main:app --reload --host 0.0.0.0 --port 8081
-```
 
-The backend exposes a health endpoint at `http://127.0.0.1:8081/api/documents/test`.
-
-## Quick start — Frontend
-1. Install dependencies and start the Angular dev server:
-
-```bash
+# frontend (http://localhost:4200), in another terminal
 cd frontend
-npm install
-npm start
+npm ci
+npm start                         # proxies /api to localhost:8081
 ```
 
-2. Open the app at `http://localhost:4200` (default Angular port).
+### Configuration (`backend/.env`)
+| Variable | Purpose | Default |
+|---|---|---|
+| `AI_PROVIDER_KEY` | API key | (required) |
+| `AI_PROVIDER_URL` | OpenAI-compatible chat completions URL | Groq |
+| `AI_PROVIDER_MODEL` | Model name | `llama-3.1-8b-instant` |
+| `CORS_ORIGINS` | Comma-separated allowed frontend origins | `http://localhost:4200` |
+| `SESSION_TTL_SECONDS` | How long documents stay in memory | `3600` |
 
-## Configuration
-- All runtime secrets and provider settings are stored in `backend/.env`. Keep it out of source control.
-- The repo includes `backend/.env` currently for local convenience; replace values before deploying and ensure `.gitignore` prevents committing secrets.
+## API
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/sessions` | Multipart: `files` (1-5) and `tone`. Returns `sessionId`, `summary`, `takeaways`. |
+| `POST` | `/api/sessions/{id}/ask` | JSON `{question}`. Returns `{answer, sources: [{filename, location, quote}]}`. |
+| `POST` | `/api/sessions/{id}/summarize` | JSON `{tone}`. Regenerates the summary. |
+| `DELETE` | `/api/sessions/{id}` | Discards the session. |
+| `GET` | `/api/health` | Health check. |
 
-## API Endpoints (summary)
-- POST `/api/documents/analyze` — multipart upload: `file` (+ optional `tone`) → returns `extractedText`, `summary`, `takeaways`
-- POST `/api/documents/ask` — JSON: `{ "text": "...", "question": "..." }` → returns `{ "answer": "..." }`
-- POST `/api/documents/summarize` — JSON `{ "text": "...", "tone": "executive" }` → returns `{ "summary": ..., "takeaways": [...] }`
-- GET `/api/documents/test` — health check
+Tones: `executive`, `detailed`, `simplified`. AI failures return `502` (or `503` if no key is configured), never a fake summary.
 
-Example curl (analyze):
-
+## Tests
 ```bash
-curl -X POST "http://127.0.0.1:8081/api/documents/analyze" \
-  -F "file=@/path/to/document.pdf" \
-  -F "tone=executive"
+# backend: uses a fake AI, so it is free and needs no API key
+cd backend
+python -m pip install -r requirements-dev.txt
+ruff check . && pytest
+
+# frontend: headless Chrome
+cd frontend
+npm run test:ci
 ```
+GitHub Actions runs backend lint and tests, the frontend build and tests, and Docker image builds on every push and pull request.
 
-## Security & Privacy
-- API keys: keep `AI_PROVIDER_KEY` private. Never commit `.env` to Git. Use environment secrets in CI/CD.
-- Document data: this project is intentionally stateless; documents only live in memory during processing.
-
-
+## Project layout
+```
+backend/   FastAPI app: parsing, chunking, BM25 search, sessions, AI client, tests
+frontend/  Angular app
+```
