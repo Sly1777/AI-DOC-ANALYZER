@@ -1,3 +1,6 @@
+@import '@fontsource-variable/archivo/standard.css';
+@import '@fontsource/material-icons/index.css';
+
 /* Street signage: concrete, asphalt and road-marking yellow. */
 :root {
     color-scheme: light;
@@ -40,7 +43,7 @@ body {
     margin: 0;
     background: var(--ground);
     color: var(--ink);
-    font-family: 'Archivo', 'Helvetica Neue', Arial, sans-serif;
+    font-family: 'Archivo Variable', 'Helvetica Neue', Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
 }
 
@@ -57,16 +60,43 @@ button {
     outline-offset: 2px;
 }
 
-.mat-mdc-snack-bar-container {
-    --mat-snack-bar-container-color: var(--signal);
-    --mat-snack-bar-supporting-text-color: var(--on-signal);
-    --mat-snack-bar-button-color: var(--on-signal);
-    --mat-snack-bar-container-shape: 4px;
-    --mat-snack-bar-supporting-text-font: inherit;
-    --mat-snack-bar-supporting-text-size: 0.95rem;
+.material-icons {
+    font-family: 'Material Icons';
+    font-weight: normal;
+    font-style: normal;
+    font-stretch: normal;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    white-space: nowrap;
+    direction: ltr;
+    font-feature-settings: 'liga';
 }
 
-.mat-mdc-snack-bar-container .mat-mdc-snack-bar-action {
-    font-weight: 700;
-    text-decoration: underline;
+/* "Print or save as PDF" keeps only the summary. */
+@media print {
+    body, body.dark {
+        --ground: #fff;
+        --surface: #fff;
+        --ink: #000;
+        --muted: #444;
+        --line: #bbb;
+        color-scheme: light;
+    }
+
+    .topbar, .desk, .chat, .block, .footer, .tools, .toast-area {
+        display: none !important;
+    }
+
+    .results {
+        display: block !important;
+    }
+
+    .panel {
+        padding: 0 !important;
+    }
+
+    .takeaways li::before {
+        print-color-adjust: exact;
+    }
 }

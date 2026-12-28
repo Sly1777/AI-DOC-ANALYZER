@@ -12,7 +12,7 @@ import main
 from ai_service import AIError, AIService
 from ratelimit import RateLimiter
 from tests.conftest import make_docx, make_pdf, make_xlsx
-from tests.test_api import upload
+from tests.test_api import ask, documents, upload
 
 
 class Clock:
@@ -40,21 +40,30 @@ def test_rate_limiter_total_cap_covers_many_clients():
 
 def test_api_returns_429_with_retry_after(client, fake_ai, monkeypatch):
     monkeypatch.setattr(main, "limiter", RateLimiter(per_client=1, total=10))
-    assert upload(client).status_code == 200
-    calls = len(fake_ai.prompts)
-    r = upload(client)
+    chunks = documents(client)
+    r = ask(client, "launch", chunks)
     assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
-    assert len(fake_ai.prompts) == calls
+    assert fake_ai.prompts == []
     assert client.get("/api/health").status_code == 200
 
 
-def test_daily_limit(client, fake_ai, monkeypatch):
+def test_daily_limit_counts_ai_requests_only(client, fake_ai, monkeypatch):
     monkeypatch.setattr(main, "daily_limiter", RateLimiter(per_client=1, total=10, window=86400))
-    assert upload(client).status_code == 200
+    chunks = documents(client)
+    assert ask(client, "launch", chunks).status_code == 200
     calls = len(fake_ai.prompts)
-    r = upload(client)
+    r = ask(client, "launch", chunks)
     assert r.status_code == 429 and "24 hour" in r.json()["detail"]
     assert len(fake_ai.prompts) == calls
+    assert upload(client).status_code == 200
+
+
+def test_visitor_address_on_vercel(client, monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setattr(main, "limiter", RateLimiter(per_client=1, total=10))
+    codes = [client.post("/api/ask", json={}, headers={"X-Forwarded-For": ip}).status_code
+             for ip in ("1.1.1.1", "2.2.2.2", "1.1.1.1")]
+    assert codes == [422, 422, 429]
 
 
 def test_large_upload_never_touches_disk(client, monkeypatch):
@@ -66,7 +75,7 @@ def test_large_upload_never_touches_disk(client, monkeypatch):
     # 3MB of trailing bytes after a valid PDF: over Starlette's 1MB default.
     data = make_pdf(["The product launch is planned for March."]) + b"\n" * (3 * 1024 * 1024)
     started = time.monotonic()
-    assert upload(client, [("big.pdf", data, "application/pdf")]).status_code == 200
+    assert upload(client, ("big.pdf", data, "application/pdf")).status_code == 200
     assert rolled == []
     assert time.monotonic() - started < 20  # trailing junk used to stall the PDF parser for a minute
 
@@ -77,24 +86,17 @@ def test_slow_pdf_is_stopped(monkeypatch):
         docsvc.parse_document(make_pdf(["a"]), "a.pdf")
 
 
-def test_body_size_limits(client, fake_ai, monkeypatch):
-    big = client.post("/api/sessions/x/ask", content=b"x" * (main.MAX_JSON_BODY + 1))
-    assert big.status_code == 413
-    monkeypatch.setattr(main, "MAX_UPLOAD_BODY", 100)
-    assert upload(client).status_code == 413
-    chunked = client.post("/api/sessions", content=iter([b"x"]))
-    assert chunked.status_code == 411
-    assert fake_ai.prompts == []
+def test_body_size_limits(client):
+    assert client.post("/api/ask", content=b"x" * (main.MAX_BODY + 1)).status_code == 413
+    assert client.post("/api/documents", content=iter([b"x"])).status_code == 411
 
 
 def test_rate_limit_ignores_client_supplied_address(client, monkeypatch):
+    monkeypatch.delenv("VERCEL", raising=False)
     monkeypatch.setattr(main, "limiter", RateLimiter(per_client=1, total=10))
-    codes = [
-        client.post("/api/sessions/x/ask", json={"question": "hi"},
-                    headers={"X-Real-IP": ip, "X-Forwarded-For": ip}).status_code
-        for ip in ("1.1.1.1", "2.2.2.2")
-    ]
-    assert codes == [404, 429]
+    codes = [client.post("/api/ask", json={}, headers={"X-Real-IP": ip, "X-Forwarded-For": ip}).status_code
+             for ip in ("1.1.1.1", "2.2.2.2")]
+    assert codes == [422, 429]
 
 
 def test_security_headers_and_no_public_docs(client):
@@ -128,11 +130,12 @@ def test_too_much_text_and_too_many_pages(monkeypatch):
         docsvc.parse_document(make_pdf(["a", "b"]), "a.pdf")
 
 
-def test_text_limit_applies_across_files(client, monkeypatch):
-    monkeypatch.setattr(docsvc, "MAX_TEXT_CHARS", 30)
-    one = ("a.docx", make_docx(["twenty characters ok"]), "x")
-    assert upload(client, [one]).status_code == 200
-    assert upload(client, [one, one]).status_code == 422
+def test_text_limit_applies_across_files(client, fake_ai, monkeypatch):
+    chunks = [{"filename": "a", "location": "", "text": "x" * 1000}] * 3
+    monkeypatch.setattr(docsvc, "MAX_TEXT_CHARS", 2000)
+    assert ask(client, "x", chunks).status_code == 422
+    assert client.post("/api/summarize", json={"chunks": chunks}).status_code == 422
+    assert fake_ai.prompts == []
 
 
 def test_parser_errors_do_not_leak_details():

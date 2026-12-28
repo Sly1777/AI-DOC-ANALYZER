@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -14,27 +14,26 @@ from starlette.formparsers import MultiPartParser
 
 import document_service as docsvc
 from ai_service import AIError
-from chunking import Page, chunk_pages
+from chunking import Chunk, chunk_pages
 from ratelimit import RateLimiter
-from sessions import Session, SessionStore
+from search import BM25Index
 
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
-MAX_FILES = 5
+MAX_BODY = 4_500_000  # Vercel refuses larger requests
+MAX_FILE_SIZE = 4 * 1024 * 1024  # leaves room for the rest of the upload request
 ALLOWED_EXTENSIONS = docsvc.SUPPORTED_EXTENSIONS
 VALID_TONES = set(docsvc.TONE_INSTRUCTIONS)
+AI_PATHS = {"/api/summarize", "/api/ask"}
 
-MAX_UPLOAD_BODY = MAX_FILES * MAX_FILE_SIZE + 1024 * 1024
-MAX_JSON_BODY = 64 * 1024
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend" / "dist" / "frontend"
 
 # Starlette moves uploads over 1MB to a temp file by default. Allow for the largest
 # accepted upload, so documents are never written to disk.
-MultiPartParser.spool_max_size = MAX_UPLOAD_BODY
+MultiPartParser.spool_max_size = MAX_BODY
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; img-src 'self' data:; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -46,7 +45,6 @@ SECURITY_HEADERS = {
 
 app = FastAPI(title="SmartDoc AI Backend", docs_url=None, redoc_url=None, openapi_url=None)
 
-store = SessionStore(ttl_seconds=int(os.getenv("SESSION_TTL_SECONDS", "3600")))
 limiter = RateLimiter(
     per_client=int(os.getenv("RATE_LIMIT_PER_MINUTE", "20")),
     total=int(os.getenv("RATE_LIMIT_TOTAL_PER_MINUTE", "120")),
@@ -58,20 +56,27 @@ daily_limiter = RateLimiter(
 )
 
 
+def _client_address(request: Request) -> str:
+    if os.getenv("VERCEL"):
+        # Vercel overwrites this header, so visitors cannot fake it there.
+        return request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
 def _reject(request: Request) -> JSONResponse | None:
-    """Size and rate checks, made before the body is read. Every POST can cost AI calls."""
+    """Size and rate checks, made before the body is read. Every POST costs CPU time or AI calls."""
     if request.method != "POST":
         return None
     length = request.headers.get("content-length", "")
     if not length.isdecimal():
         return JSONResponse(status_code=411, content={"detail": "Content-Length is required."})
-    if int(length) > (MAX_UPLOAD_BODY if request.url.path == "/api/sessions" else MAX_JSON_BODY):
+    if int(length) > MAX_BODY:
         return JSONResponse(status_code=413, content={"detail": "The request is too large."})
-    client = request.client.host if request.client else ""
+    client = _client_address(request)
     if wait := limiter.check(client):
         message = f"Too many requests. Try again in {wait} seconds."
-    elif wait := daily_limiter.check(client):
-        message = f"The daily limit has been reached. Try again in about {math.ceil(wait / 3600)} hour(s)."
+    elif request.url.path in AI_PATHS and (wait := daily_limiter.check(client)):
+        message = f"The daily limit has been reached. Try again in about {math.ceil((wait - 1) / 3600) or 1} hour(s)."
     else:
         return None
     return JSONResponse(status_code=429, content={"detail": message}, headers={"Retry-After": str(wait)})
@@ -98,7 +103,7 @@ origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:4200")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
@@ -108,97 +113,80 @@ async def ai_error_handler(_, exc: AIError):
     return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
 
-class AskRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=2000)
+class ChunkModel(BaseModel):
+    filename: str = Field(max_length=255)
+    location: str = Field(max_length=255)
+    text: str = Field(max_length=2000)
 
 
-class SummarizeRequest(BaseModel):
+class DocumentsRequest(BaseModel):
+    """The server stores nothing: the browser sends back the passages it got from the upload."""
+
+    chunks: list[ChunkModel] = Field(min_length=1, max_length=20_000)
+
+    def to_chunks(self) -> list[Chunk]:
+        # Overlapping passages repeat some text, so allow for that.
+        if sum(len(c.text) for c in self.chunks) * 4 // 5 > docsvc.MAX_TEXT_CHARS:
+            raise HTTPException(status_code=422, detail=docsvc.TOO_MUCH_TEXT)
+        return [Chunk(i, c.filename, c.location, c.text) for i, c in enumerate(self.chunks)]
+
+
+class SummarizeRequest(DocumentsRequest):
     tone: str = "executive"
 
 
-def _require_session(session_id: str) -> Session:
-    session = store.get(session_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="Session not found or expired. Upload your documents again.")
-    return session
+class AskRequest(DocumentsRequest):
+    question: str = Field(min_length=1, max_length=2000)
+    summary: str = Field(default="", max_length=50_000)
 
 
-def _summarize(chunks, tone: str) -> dict:
+@app.post("/api/documents")
+async def read_document(file: UploadFile = File(...)):
+    """Turn one file into searchable passages. Nothing is kept and no AI is called."""
+    name = file.filename or ""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"Invalid file type: .{ext or '?'} ({name})")
+    if (file.size or 0) > MAX_FILE_SIZE:
+        raise HTTPException(status_code=400, detail=f"{name} exceeds the 4 MB limit.")
+    content = await file.read()
+    try:
+        pages = await run_in_threadpool(docsvc.parse_document, content, name)
+    except docsvc.ExtractionError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if not pages:
+        raise HTTPException(
+            status_code=422, detail=f"No readable text found in {name}. Scanned images are not supported."
+        )
+    return {
+        "document": {
+            "filename": name,
+            "units": len(pages),  # PDF pages or Excel sheets; 1 for DOCX/RTF
+            "words": sum(len(p.text.split()) for p in pages),
+        },
+        "chunks": [{"filename": c.filename, "location": c.location, "text": c.text} for c in chunk_pages(pages)],
+    }
+
+
+def _summarize(chunks: list[Chunk], tone: str) -> dict:
     summary = docsvc.generate_summary(chunks, tone)
     return {"summary": summary, "takeaways": docsvc.extract_takeaways(summary)}
 
 
-def _build_session(pages: list[Page], filenames: list[str], tone: str) -> tuple[Session, dict]:
-    chunks = chunk_pages(pages)
-    # Summarize before storing, so an AI failure leaves no orphan session behind.
-    result = _summarize(chunks, tone)
-    return store.create(chunks, filenames, result["summary"]), result
-
-
-@app.post("/api/sessions")
-async def create_session(files: list[UploadFile] = File(...), tone: str = Form("executive")):
-    """Upload documents, index them in memory and return a summary in one request."""
-    if tone not in VALID_TONES:
-        raise HTTPException(status_code=400, detail=f"Invalid tone: {tone}")
-    if not 1 <= len(files) <= MAX_FILES:
-        raise HTTPException(status_code=400, detail=f"Upload between 1 and {MAX_FILES} files.")
-
-    pages = []
-    documents = []
-    for f in files:
-        name = f.filename or ""
-        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-        if ext not in ALLOWED_EXTENSIONS:
-            raise HTTPException(status_code=400, detail=f"Invalid file type: .{ext or '?'} ({name})")
-        if (f.size or 0) > MAX_FILE_SIZE:
-            raise HTTPException(status_code=400, detail=f"{name} exceeds the 10MB limit.")
-        content = await f.read()
-        try:
-            file_pages = await run_in_threadpool(docsvc.parse_document, content, name)
-            docsvc.check_text_size(sum(len(p.text) for p in pages + file_pages))
-        except docsvc.ExtractionError as e:
-            raise HTTPException(status_code=422, detail=str(e))
-        if not file_pages:
-            raise HTTPException(
-                status_code=422, detail=f"No readable text found in {name}. Scanned images are not supported."
-            )
-        pages.extend(file_pages)
-        documents.append({
-            "filename": name,
-            "units": len(file_pages),  # PDF pages or Excel sheets; 1 for DOCX/RTF
-            "words": sum(len(p.text.split()) for p in file_pages),
-        })
-
-    filenames = [f.filename for f in files]
-    session, result = await run_in_threadpool(_build_session, pages, filenames, tone)
-    return {
-        "sessionId": session.id,
-        "filenames": filenames,
-        "documents": documents,
-        "chunkCount": len(session.chunks),
-        **result,
-    }
-
-
-@app.post("/api/sessions/{session_id}/ask")
-async def ask(session_id: str, req: AskRequest):
-    session = _require_session(session_id)
-    return await run_in_threadpool(docsvc.answer_question, session.index, req.question, session.summary)
-
-
-@app.post("/api/sessions/{session_id}/summarize")
-async def resummarize(session_id: str, req: SummarizeRequest):
-    session = _require_session(session_id)
+@app.post("/api/summarize")
+async def summarize(req: SummarizeRequest):
     if req.tone not in VALID_TONES:
         raise HTTPException(status_code=400, detail=f"Invalid tone: {req.tone}")
-    result = await run_in_threadpool(_summarize, session.chunks, req.tone)
-    session.summary = result["summary"]
-    return result
+    return await run_in_threadpool(_summarize, req.to_chunks(), req.tone)
 
 
-@app.delete("/api/sessions/{session_id}", status_code=204)
-async def delete_session(session_id: str):
-    store.delete(session_id)
+def _answer(req: AskRequest) -> dict:
+    return docsvc.answer_question(BM25Index(req.to_chunks()), req.question, req.summary)
+
+
+@app.post("/api/ask")
+async def ask(req: AskRequest):
+    return await run_in_threadpool(_answer, req)
 
 
 @app.get("/api/health")

@@ -1,6 +1,5 @@
 import { Component, ElementRef, OnInit, ViewChild } from '@angular/core';
-import { MatSnackBar } from '@angular/material/snack-bar';
-import { DocumentService, SessionResult, Source } from './document.service';
+import { Analysis, DocumentService, Source } from './document.service';
 
 export interface ChatMessage {
   role: 'user' | 'assistant';
@@ -8,6 +7,8 @@ export interface ChatMessage {
   sources?: Source[];
   pending?: boolean;
 }
+
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 @Component({
     selector: 'app-root',
@@ -19,7 +20,7 @@ export class AppComponent implements OnInit {
   selectedFiles: File[] = [];
   isDragging = false;
   analyzing = false;
-  result: SessionResult | null = null;
+  result: Analysis | null = null;
 
   MAX_DOCS = 5;
 
@@ -27,6 +28,9 @@ export class AppComponent implements OnInit {
   asking = false;
   messages: ChatMessage[] = [];
   expandedSource: Source | null = null;
+
+  notice = '';
+  private noticeTimer?: ReturnType<typeof setTimeout>;
 
   selectedTone = 'executive';
   tones = [
@@ -36,7 +40,6 @@ export class AppComponent implements OnInit {
   ];
 
   readonly year = new Date().getFullYear();
-  readonly repoUrl = 'https://github.com/Sly1777/AI-DOC-ANALYZER';
   darkMode = false;
 
   steps = [
@@ -49,7 +52,7 @@ export class AppComponent implements OnInit {
     { title: 'Answers you can check', text: 'Each answer links to the file, the page or sheet, and the quoted passage.' },
     { title: 'Room for long documents', text: 'Up to about 100,000 words, summarized in parts so nothing is skipped.' },
     { title: 'An honest "not found"', text: 'If the answer is not in your documents, it says so instead of guessing.' },
-    { title: 'Reports to share', text: 'Download the summary as PDF or text, and save the whole chat.' }
+    { title: 'Reports to share', text: 'Save the summary as PDF or text, and download the whole chat.' }
   ];
 
   suggestedQuestions = [
@@ -61,10 +64,7 @@ export class AppComponent implements OnInit {
 
   @ViewChild('chatLog') chatLog?: ElementRef<HTMLElement>;
 
-  constructor(
-    private documentService: DocumentService,
-    private snackBar: MatSnackBar
-  ) { }
+  constructor(private documentService: DocumentService) { }
 
   ngOnInit() {
     try {
@@ -72,6 +72,12 @@ export class AppComponent implements OnInit {
       this.darkMode = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     } catch { /* storage can be unavailable */ }
     this.applyTheme();
+  }
+
+  notify(message: string, duration = 4000) {
+    clearTimeout(this.noticeTimer);
+    this.notice = message;
+    this.noticeTimer = setTimeout(() => this.notice = '', duration);
   }
 
   scrollTo(id: string) {
@@ -94,43 +100,35 @@ export class AppComponent implements OnInit {
     document.body.classList.toggle('dark', this.darkMode);
   }
 
-  public handleDragOver(event: DragEvent) {
+  handleDragOver(event: DragEvent) {
     event.preventDefault();
-    event.stopPropagation();
     this.isDragging = true;
   }
 
-  public handleDragLeave(event: DragEvent) {
+  handleDragLeave(event: DragEvent) {
     event.preventDefault();
-    event.stopPropagation();
     this.isDragging = false;
   }
 
-  public handleDrop(event: DragEvent) {
+  handleDrop(event: DragEvent) {
     event.preventDefault();
-    event.stopPropagation();
     this.isDragging = false;
-
-    if (event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
-      this.handleFiles(event.dataTransfer.files);
-    }
+    this.addFiles(event.dataTransfer?.files);
   }
 
   onFileSelected(event: Event) {
     const target = event.target as HTMLInputElement;
-    if (target.files && target.files.length > 0) {
-      this.handleFiles(target.files);
-    }
+    this.addFiles(target.files);
     target.value = '';
   }
 
-  private handleFiles(fileList: FileList | File[]) {
-    if (this.analyzing) return;
+  private addFiles(fileList: FileList | null | undefined) {
+    if (this.analyzing || !fileList) return;
     const files = Array.from(fileList);
     const before = this.selectedFiles.length;
 
-    if (this.selectedFiles.length + files.length > this.MAX_DOCS) {
-      this.snackBar.open(`Maximum ${this.MAX_DOCS} files allowed. Some files were ignored.`, 'Close', { duration: 5000 });
+    if (before + files.length > this.MAX_DOCS) {
+      this.notify(`You can add up to ${this.MAX_DOCS} files. Some were left out.`, 6000);
     }
 
     for (const file of files) {
@@ -154,27 +152,23 @@ export class AppComponent implements OnInit {
     this.resetResult();
   }
 
-  /** Drops the current analysis (and its server-side session) when the file set changes. */
+  /** Drops the current analysis when the file set changes. */
   private resetResult() {
-    if (this.result) {
-      this.documentService.deleteSession(this.result.sessionId).subscribe({ error: () => { } });
-    }
     this.result = null;
     this.messages = [];
     this.expandedSource = null;
   }
 
   private checkFile(file: File): boolean {
-    const allowed = ['pdf', 'docx', 'rtf', 'xlsx'];
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
 
-    if (!allowed.includes(ext)) {
-      this.snackBar.open('Invalid file type! Only PDF, Word, Excel (.xlsx), and RTF are allowed.', 'Close', { duration: 5000 });
+    if (!['pdf', 'docx', 'rtf', 'xlsx'].includes(ext)) {
+      this.notify(`${file.name} can't be used. Choose a PDF, Word (.docx), Excel (.xlsx) or RTF file.`, 6000);
       return false;
     }
 
-    if (file.size > 10 * 1024 * 1024) {
-      this.snackBar.open('File too large! Max size is 10MB.', 'Close', { duration: 5000 });
+    if (file.size > MAX_FILE_BYTES) {
+      this.notify(`${file.name} is larger than 4 MB. Try splitting or compressing it.`, 6000);
       return false;
     }
 
@@ -182,41 +176,39 @@ export class AppComponent implements OnInit {
   }
 
   private errorMessage(err: any, fallback: string): string {
-    return err?.error?.detail || fallback;
+    const detail = err?.error?.detail;
+    return typeof detail === 'string' ? detail : fallback;
   }
 
   analyze() {
     if (this.selectedFiles.length === 0 || this.analyzing) return;
 
     this.analyzing = true;
-    this.messages = [];
-    this.documentService.createSession(this.selectedFiles, this.selectedTone).subscribe({
+    this.documentService.analyze(this.selectedFiles, this.selectedTone).subscribe({
       next: (res) => {
+        this.resetResult();
         this.result = res;
         this.analyzing = false;
-        this.snackBar.open(`Processed ${res.filenames.length} document(s)!`, 'Close', { duration: 3000 });
       },
       error: (err) => {
         this.analyzing = false;
-        this.snackBar.open(this.errorMessage(err, 'Error analyzing documents.'), 'Close', { duration: 8000 });
+        this.notify(this.errorMessage(err, "Your documents couldn't be analyzed. Please try again."), 8000);
       }
     });
   }
 
   summarize() {
-    if (!this.result) return;
+    if (!this.result || this.analyzing) return;
     this.analyzing = true;
-    this.documentService.summarize(this.result.sessionId, this.selectedTone).subscribe({
+    this.documentService.summarize(this.result.chunks, this.selectedTone).subscribe({
       next: (res) => {
-        if (this.result) {
-          this.result = { ...this.result, summary: res.summary, takeaways: res.takeaways };
-        }
+        if (this.result) this.result = { ...this.result, ...res };
         this.analyzing = false;
-        this.snackBar.open('Analysis refreshed!', 'Close', { duration: 3000 });
+        this.notify('Summary rewritten');
       },
       error: (err) => {
         this.analyzing = false;
-        this.snackBar.open(this.errorMessage(err, 'Error refreshing analysis.'), 'Close', { duration: 5000 });
+        this.notify(this.errorMessage(err, "The summary couldn't be rewritten. Please try again."), 8000);
       }
     });
   }
@@ -237,7 +229,7 @@ export class AppComponent implements OnInit {
     this.asking = true;
     this.scrollChat();
 
-    this.documentService.ask(this.result.sessionId, question).subscribe({
+    this.documentService.ask(this.result.chunks, this.result.summary, question).subscribe({
       next: (res) => {
         reply.text = res.answer;
         reply.sources = res.sources;
@@ -258,10 +250,11 @@ export class AppComponent implements OnInit {
     this.expandedSource = null;
   }
 
-  copyAnswer(message: ChatMessage) {
-    navigator.clipboard.writeText(message.text).then(() => {
-      this.snackBar.open('Answer copied to clipboard!', 'Close', { duration: 2000 });
-    });
+  copy(text: string) {
+    navigator.clipboard.writeText(text).then(
+      () => this.notify('Copied'),
+      () => this.notify("Copying isn't allowed in this browser. Select the text and copy it instead.", 6000)
+    );
   }
 
   downloadChat() {
@@ -304,69 +297,34 @@ export class AppComponent implements OnInit {
     });
   }
 
-  copySummary() {
-    if (!this.result?.summary) return;
-    navigator.clipboard.writeText(this.result.summary).then(() => {
-      this.snackBar.open('Summary copied to clipboard!', 'Close', { duration: 2000 });
-    });
+  private get filenames(): string[] {
+    return (this.result?.documents ?? []).map(d => d.filename);
   }
 
   private get exportName(): string {
-    return (this.result?.filenames.join('_') || 'analysis').replace(/[^\w.-]+/g, '_').slice(0, 80);
+    return (this.filenames.join('_') || 'analysis').replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 80);
   }
 
-  async exportPDF() {
-    if (!this.result) return;
-    const { jsPDF } = await import('jspdf');
-    const doc = new jsPDF();
-    const pageHeight = doc.internal.pageSize.getHeight();
-    const margin = 15;
-    const width = doc.internal.pageSize.getWidth() - margin * 2;
-    let y = margin;
-
-    // Writes wrapped text, adding pages whenever the next line would overflow.
-    const write = (text: string, size: number, bold = false, gap = 2) => {
-      doc.setFontSize(size);
-      doc.setFont('helvetica', bold ? 'bold' : 'normal');
-      const lineHeight = size * 0.5;
-      for (const line of doc.splitTextToSize(text, width) as string[]) {
-        if (y + lineHeight > pageHeight - margin) {
-          doc.addPage();
-          y = margin;
-        }
-        doc.text(line, margin, y);
-        y += lineHeight;
-      }
-      y += gap;
-    };
-
-    write('SmartDoc AI Analysis Report', 18, true, 4);
-    write(`Files: ${this.result.filenames.join(', ')}`, 11);
-    write(`Tone: ${this.selectedTone}`, 11, false, 6);
-    write('Summary', 14, true);
-    write(this.result.summary, 10, false, 6);
-
-    if (this.result.takeaways.length > 0) {
-      write('Executive Takeaways', 14, true);
-      this.result.takeaways.forEach((t, i) => write(`${i + 1}. ${t}`, 10));
-    }
-
-    doc.save(`${this.exportName}_analysis.pdf`);
+  /** Uses the browser's own "Save as PDF", which can write every alphabet. Print styles hide the rest of the page. */
+  exportPDF() {
+    const title = document.title;
+    document.title = `${this.exportName}_summary`; // browsers suggest this as the file name
+    window.print();
+    document.title = title;
   }
 
   exportTXT() {
     if (!this.result) return;
-    const content = `SmartDoc AI Report\nFiles: ${this.result.filenames.join(', ')}\n\nSUMMARY:\n${this.result.summary}\n\nEXECUTIVE TAKEAWAYS:\n- ${this.result.takeaways.join('\n- ')}`;
+    const content = `SmartDoc AI report\nFiles: ${this.filenames.join(', ')}\n\nSUMMARY\n${this.result.summary}\n\nKEY TAKEAWAYS\n- ${this.result.takeaways.join('\n- ')}`;
     this.download(content, `${this.exportName}_report.txt`);
   }
 
   private download(content: string, filename: string) {
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = window.URL.createObjectURL(blob);
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
     a.click();
-    window.URL.revokeObjectURL(url);
+    URL.revokeObjectURL(url);
   }
 }
