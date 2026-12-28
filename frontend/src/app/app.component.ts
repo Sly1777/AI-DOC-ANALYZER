@@ -30,9 +30,9 @@ export class AppComponent implements OnInit {
 
   selectedTone = 'executive';
   tones = [
-    { value: 'executive', label: 'Executive Summary (Brief)' },
-    { value: 'detailed', label: 'Detailed Analysis' },
-    { value: 'simplified', label: 'Simplified (ELi5)' }
+    { value: 'executive', label: 'Brief' },
+    { value: 'detailed', label: 'Detailed' },
+    { value: 'simplified', label: 'Simple' }
   ];
 
   readonly year = new Date().getFullYear();
@@ -40,16 +40,16 @@ export class AppComponent implements OnInit {
   darkMode = false;
 
   steps = [
-    { icon: 'upload_file', title: 'Upload', text: 'Drop up to 5 PDF, Word, Excel or RTF files.' },
-    { icon: 'auto_awesome', title: 'Summarize', text: 'Get a summary of the whole document and 5 key takeaways.' },
-    { icon: 'forum', title: 'Ask', text: 'Chat with your documents and see exactly where each answer came from.' }
+    { title: 'Upload', text: 'Add up to 5 PDF, Word, Excel or RTF files.' },
+    { title: 'Summarize', text: 'Read a summary of everything, plus the key takeaways.' },
+    { title: 'Ask', text: 'Ask questions and open the passage behind each answer.' }
   ];
 
   features = [
-    { icon: 'fact_check', title: 'Real citations', text: 'Every answer shows the file, page or sheet, and the quoted passage.' },
-    { icon: 'travel_explore', title: 'Handles long documents', text: 'Only the relevant passages are sent to the AI, so length is no limit.' },
-    { icon: 'lock', title: 'Private by design', text: 'Documents stay in server memory for a short session and are never saved to disk.' },
-    { icon: 'picture_as_pdf', title: 'Export reports', text: 'Download the summary and takeaways as PDF or text.' }
+    { title: 'Answers you can check', text: 'Each answer links to the file, the page or sheet, and the quoted passage.' },
+    { title: 'Room for long documents', text: 'Up to about 100,000 words, summarized in parts so nothing is skipped.' },
+    { title: 'An honest "not found"', text: 'If the answer is not in your documents, it says so instead of guessing.' },
+    { title: 'Reports to share', text: 'Download the summary as PDF or text, and save the whole chat.' }
   ];
 
   suggestedQuestions = [
@@ -68,7 +68,8 @@ export class AppComponent implements OnInit {
 
   ngOnInit() {
     try {
-      this.darkMode = localStorage.getItem('theme') === 'dark';
+      const saved = localStorage.getItem('theme');
+      this.darkMode = saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
     } catch { /* storage can be unavailable */ }
     this.applyTheme();
   }
@@ -124,7 +125,9 @@ export class AppComponent implements OnInit {
   }
 
   private handleFiles(fileList: FileList | File[]) {
+    if (this.analyzing) return;
     const files = Array.from(fileList);
+    const before = this.selectedFiles.length;
 
     if (this.selectedFiles.length + files.length > this.MAX_DOCS) {
       this.snackBar.open(`Maximum ${this.MAX_DOCS} files allowed. Some files were ignored.`, 'Close', { duration: 5000 });
@@ -137,7 +140,8 @@ export class AppComponent implements OnInit {
         this.selectedFiles.push(file);
       }
     }
-    this.resetResult();
+    // Keep the current analysis if every new file was rejected or a duplicate.
+    if (this.selectedFiles.length > before) this.resetResult();
   }
 
   removeFile(index: number) {

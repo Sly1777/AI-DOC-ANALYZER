@@ -1,21 +1,20 @@
 # SmartDoc AI
 
 [![CI](https://github.com/Sly1777/AI-DOC-ANALYZER/actions/workflows/ci.yml/badge.svg)](https://github.com/Sly1777/AI-DOC-ANALYZER/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Upload PDF, Word, Excel or RTF files, get a summary and key takeaways, then chat with your documents. Every answer comes with **real sources** (file, page or sheet, and the quoted passage).
 
 ## Features
 - **Whole-document summaries.** Long documents are summarized in parts and combined, so nothing past the first few pages is ignored.
-- **Retrieval-based Q&A.** Documents are split into chunks and ranked with BM25. Only the relevant chunks go to the AI, so there is no document length limit.
+- **Retrieval-based Q&A.** Documents are split into chunks and ranked with BM25. Only the best passages go to the AI, plus a spread of others so broad questions work too.
 - **Citations.** Answers link to `report.pdf, p. 4` or `budget.xlsx, sheet Q3` with the quoted passage.
-- **Honest "not found".** If nothing relevant is in your documents, the app says so instead of guessing, and makes no AI call.
-- **Private by design.** Documents live in server memory for a limited session (default 1 hour) and are never written to disk.
+- **Honest "not found".** If the answer is not in your documents, the app says so instead of guessing.
+- **Private by design.** Documents live in server memory for a limited session (default 1 hour) and are never written to disk. Their text is sent to the AI provider you configure.
 - **Bring your own AI.** Any OpenAI-compatible endpoint: Groq, OpenAI, Gemini's OpenAI-compatible URL, and others.
 - **Document insights.** Per-file page or sheet counts, word counts and estimated reading time.
 - **Chat extras.** Suggested questions, copy any answer, save the conversation as text, clear the chat.
 - Light and dark themes, a how-it-works guide, and a privacy notice on the page.
-- Formats: PDF, DOCX, RTF, XLSX (up to 5 files, 10MB each). Export reports as PDF or TXT.
+- Formats: PDF, DOCX, RTF, XLSX (up to 5 files, 10MB each, about 100,000 words in total). Export reports as PDF or TXT.
 
 ## How retrieval works
 
@@ -26,36 +25,31 @@ flowchart LR
   C --> I[(In-memory BM25 index<br/>per session)]
   U --> S[Map-reduce summary]
   Q[Question] --> I
-  I -->|top 6 chunks| A[AI answers from excerpts only]
+  I -->|6 passages + summary| A[AI answers from excerpts only]
   A --> R[Answer + sources + quotes]
-  I -->|no match| N[Not found in documents]
+  A -->|NOT_FOUND| N[Not found in documents]
 ```
 
 1. Each file is parsed into pages (PDF page number, Excel sheet, or the whole document for DOCX and RTF).
 2. Pages are split into chunks that keep the filename and location.
 3. A local BM25 keyword index is built per session. No embeddings and no extra API cost.
-4. A question retrieves the top chunks. The AI sees only those, and must cite them by number. The backend maps the numbers back to file, location and quote.
-5. If BM25 finds nothing, or the AI replies `NOT_FOUND`, the user gets a polite "not in your documents" answer.
+4. A question retrieves up to 6 matching chunks, topped up with chunks spread evenly over the documents. The AI sees only those and the summary, and must cite chunks by number. The backend maps the numbers back to file, location and quote.
+5. If the AI replies `NOT_FOUND`, the user gets a polite "not in your documents" answer.
 
 ## Setup
 
-### Docker
-```bash
-cp backend/.env.example backend/.env   # then set AI_PROVIDER_KEY
-docker compose up --build
-```
-Open http://localhost:8080.
-
-### Local
+### Local development
 Requirements: Python 3.12+, Node.js 20+.
 
 ```bash
+# settings: one .env file in the project root
+cp .env.example .env              # then set AI_PROVIDER_KEY
+
 # backend (http://localhost:8081)
 cd backend
 python -m venv .venv
 .\.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env              # then set AI_PROVIDER_KEY
 python main.py
 
 # frontend (http://localhost:4200), in another terminal
@@ -64,14 +58,45 @@ npm ci
 npm start                         # proxies /api to localhost:8081
 ```
 
-### Configuration (`backend/.env`)
+### Configuration (`.env` in the project root)
+Variables set in the real environment take priority over the file. Never commit `.env`; git ignores it.
+
 | Variable | Purpose | Default |
 |---|---|---|
 | `AI_PROVIDER_KEY` | API key | (required) |
 | `AI_PROVIDER_URL` | OpenAI-compatible chat completions URL | Groq |
-| `AI_PROVIDER_MODEL` | Model name | `llama-3.1-8b-instant` |
+| `AI_PROVIDER_MODEL` | Model name | `openai/gpt-oss-20b` |
 | `CORS_ORIGINS` | Comma-separated allowed frontend origins | `http://localhost:4200` |
 | `SESSION_TTL_SECONDS` | How long documents stay in memory | `3600` |
+| `RATE_LIMIT_PER_MINUTE` | AI requests per visitor per minute | `20` |
+| `RATE_LIMIT_TOTAL_PER_MINUTE` | AI requests per minute for all visitors | `120` |
+| `RATE_LIMIT_PER_DAY` | AI requests per visitor in 24 hours | `100` |
+| `RATE_LIMIT_TOTAL_PER_DAY` | AI requests in 24 hours for all visitors | `1000` |
+| `HOST` | Address to listen on. Use `0.0.0.0` on a server | `127.0.0.1` |
+| `PORT` | Port to listen on | `8081` |
+| `FORWARDED_ALLOW_IPS` | Proxies trusted to report the visitor's address | private networks |
+
+## Deploying
+Deploy the `main` branch. The backend serves the built website, so there is one process to run. The host needs Python 3.12+ and Node.js 20+.
+
+```bash
+# build
+npm --prefix frontend ci && npm --prefix frontend run build
+pip install -r backend/requirements.txt
+
+# start, with AI_PROVIDER_KEY and HOST=0.0.0.0 set in .env or in the host's settings
+python backend/main.py
+```
+- **HTTPS:** most hosting platforms provide it. On your own server, put a reverse proxy such as Caddy in front.
+- **One backend only:** sessions and rate limits live in memory, so do not run several copies. A restart clears all sessions.
+- **AI costs:** anyone who can open the site can use your AI key. Set a spending limit with your provider.
+
+## Security
+- Rate limits per visitor and overall, by the minute and by the day, checked before an upload is read.
+- Limits on file size, unpacked size, PDF pages, reading time and total text, against malicious files.
+- Security headers on every response, including a strict Content-Security-Policy.
+- Document text is treated as untrusted, and AI provider errors are logged on the server, not shown to visitors.
+- There are no user accounts. Anyone who can open the site can use it.
 
 ## API
 | Method | Path | Description |
@@ -82,7 +107,7 @@ npm start                         # proxies /api to localhost:8081
 | `DELETE` | `/api/sessions/{id}` | Discards the session. |
 | `GET` | `/api/health` | Health check. |
 
-Tones: `executive`, `detailed`, `simplified`. AI failures return `502` (or `503` if no key is configured), never a fake summary.
+Tones: `executive`, `detailed`, `simplified`. AI failures return `502` (or `503` if the AI is busy or no key is configured), never a fake summary. Too many requests return `429`.
 
 ## Tests
 ```bash
@@ -95,10 +120,11 @@ ruff check . && pytest
 cd frontend
 npm run test:ci
 ```
-GitHub Actions runs backend lint and tests, the frontend build and tests, and Docker image builds on every push and pull request.
+GitHub Actions runs backend lint and tests, and the frontend build and tests, on every push and pull request.
 
 ## Project layout
 ```
-backend/   FastAPI app: parsing, chunking, BM25 search, sessions, AI client, tests
-frontend/  Angular app
+.env.example   Settings template, copy to .env
+backend/       FastAPI app: parsing, chunking, BM25 search, sessions, rate limits, AI client, tests
+frontend/      Angular app, served by the backend once built
 ```

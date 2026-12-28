@@ -13,6 +13,7 @@ class Session:
     chunks: list[Chunk]
     index: BM25Index
     filenames: list[str]
+    summary: str = ""
     expires_at: float = 0.0
 
 
@@ -31,14 +32,14 @@ class SessionStore:
         for sid in [s for s, v in self._sessions.items() if v.expires_at <= now]:
             del self._sessions[sid]
 
-    def create(self, chunks: list[Chunk], filenames: list[str]) -> Session:
+    def create(self, chunks: list[Chunk], filenames: list[str], summary: str = "") -> Session:
+        index = BM25Index(chunks)  # slow for big documents, so built outside the lock
         with self._lock:
             self._purge()
             while len(self._sessions) >= self.max_sessions:
                 oldest = min(self._sessions.values(), key=lambda s: s.expires_at)
                 del self._sessions[oldest.id]
-            session = Session(uuid.uuid4().hex, chunks, BM25Index(chunks), filenames,
-                              self._clock() + self.ttl)
+            session = Session(uuid.uuid4().hex, chunks, index, filenames, summary, self._clock() + self.ttl)
             self._sessions[session.id] = session
             return session
 

@@ -27,7 +27,14 @@ def test_label():
 
 
 def test_tokenize_drops_stopwords():
-    assert tokenize("What is the Revenue?") == ["revenue"]
+    assert len(tokenize("What is the Revenue?")) == 1
+
+
+def test_word_forms_match():
+    for group in ("launch launches launched launching", "date dates dated", "plan plans planned planning",
+                  "company companies", "class classes"):
+        assert len(set(tokenize(group))) == 1, group
+    assert tokenize("2024 Q3 bus") == ["2024", "q3", "bus"]
 
 
 def _index():

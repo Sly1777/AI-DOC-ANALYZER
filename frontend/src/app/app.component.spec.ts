@@ -3,18 +3,8 @@ import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { FormsModule } from '@angular/forms';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { MatToolbarModule } from '@angular/material/toolbar';
-import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
-import { MatCardModule } from '@angular/material/card';
-import { MatInputModule } from '@angular/material/input';
-import { MatFormFieldModule } from '@angular/material/form-field';
-import { MatProgressBarModule } from '@angular/material/progress-bar';
-import { MatDividerModule } from '@angular/material/divider';
 import { MatSnackBarModule } from '@angular/material/snack-bar';
-import { MatTooltipModule } from '@angular/material/tooltip';
-import { MatSelectModule } from '@angular/material/select';
-import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { AppComponent } from './app.component';
 
 describe('AppComponent', () => {
@@ -26,9 +16,7 @@ describe('AppComponent', () => {
     TestBed.configureTestingModule({
       declarations: [AppComponent],
       imports: [
-        NoopAnimationsModule, FormsModule, MatToolbarModule, MatButtonModule, MatIconModule, MatCardModule,
-        MatInputModule, MatFormFieldModule, MatProgressBarModule, MatDividerModule, MatSnackBarModule,
-        MatTooltipModule, MatSelectModule, MatProgressSpinnerModule
+        NoopAnimationsModule, FormsModule, MatIconModule, MatSnackBarModule,
       ],
       providers: [provideHttpClient(), provideHttpClientTesting()]
     });
@@ -44,6 +32,7 @@ describe('AppComponent', () => {
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('How it works');
     expect(text).toContain('never saved to disk');
+    expect(text).toContain('sent to an AI provider');
   });
 
   it('toggles the dark theme', () => {
@@ -63,7 +52,6 @@ describe('AppComponent', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain('2 pages');
     expect(el.textContent).toContain('What are the key points?');
-    expect(el.textContent).not.toContain('How it works');
 
     component.askSuggested('What are the key points?');
     const req = http.expectOne('/api/sessions/abc/ask');
@@ -71,6 +59,15 @@ describe('AppComponent', () => {
     fixture.detectChanges();
     expect(component.messages.length).toBe(2);
     expect(el.textContent).toContain('a.pdf, p. 1');
+  });
+
+  it('keeps the current analysis when a dropped file is rejected', () => {
+    component.result = {
+      sessionId: 'abc', filenames: ['a.pdf'], chunkCount: 1, summary: 'S', takeaways: [], documents: []
+    };
+    component.onFileSelected({ target: { files: [new File(['x'], 'virus.exe')], value: '' } } as unknown as Event);
+    expect(component.result).not.toBeNull();
+    http.expectNone('/api/sessions/abc');
   });
 
   it('labels sheets and pages correctly and estimates reading time', () => {

@@ -96,20 +96,37 @@ def test_ask_returns_answer_with_sources(client):
     assert "March" in body["sources"][0]["quote"]
 
 
-def test_ask_sends_only_relevant_chunks(client, fake_ai):
-    sid = upload(client).json()["sessionId"]
+def test_ask_sends_a_few_passages_best_match_first(client, fake_ai):
+    pages = [f"Section {i} covers topic{i}." for i in range(30)]
+    sid = upload(client, [("long.pdf", make_pdf(pages), "application/pdf")]).json()["sessionId"]
     fake_ai.prompts.clear()
-    client.post(f"/api/sessions/{sid}/ask", json={"question": "product launch"})
+    client.post(f"/api/sessions/{sid}/ask", json={"question": "Explain topic17"})
     prompt = fake_ai.prompts[0]
-    assert "launch" in prompt and "Budget is ten dollars" not in prompt
+    assert "[1] (long.pdf, p. 18)" in prompt
+    assert prompt.count("(long.pdf, p.") == docsvc.TOP_K
 
 
-def test_ask_not_found_skips_ai(client, fake_ai):
+def test_broad_question_reaches_ai_with_summary_and_passages(client, fake_ai):
     sid = upload(client).json()["sessionId"]
     fake_ai.prompts.clear()
-    r = client.post(f"/api/sessions/{sid}/ask", json={"question": "What is the capital of France?"})
-    assert r.json() == {"answer": docsvc.NOT_FOUND_MESSAGE, "sources": []}
-    assert fake_ai.prompts == []
+    r = client.post(f"/api/sessions/{sid}/ask", json={"question": "What are the key points?"})
+    assert "March" in r.json()["answer"]
+    prompt = fake_ai.prompts[0]
+    assert "Fake summary." in prompt and "Budget is ten dollars" in prompt
+
+
+def test_grouped_citations_all_become_sources(client, fake_ai):
+    sid = upload(client).json()["sessionId"]
+    fake_ai.reply = "March, ten dollars [1, 2]."
+    r = client.post(f"/api/sessions/{sid}/ask", json={"question": "product launch budget"}).json()
+    assert r["answer"].endswith("[1][2].") and len(r["sources"]) == 2
+
+
+def test_uncited_answer_without_keyword_match_has_no_sources(client, fake_ai):
+    sid = upload(client).json()["sessionId"]
+    fake_ai.reply = "It is about planning."
+    r = client.post(f"/api/sessions/{sid}/ask", json={"question": "What are the key points?"})
+    assert r.json() == {"answer": "It is about planning.", "sources": []}
 
 
 def test_ask_model_says_not_found(client, fake_ai):

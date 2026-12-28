@@ -37,7 +37,7 @@ export interface Summary {
   providedIn: 'root'
 })
 export class DocumentService {
-  // Relative URL: `ng serve` proxies it to the backend (proxy.conf.json), nginx does in Docker.
+  // Relative URL: `ng serve` proxies it to the backend (proxy.conf.json); in production the backend serves the site.
   readonly apiUrl = '/api';
 
   constructor(private http: HttpClient) { }
