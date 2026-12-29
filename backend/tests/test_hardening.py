@@ -6,6 +6,7 @@ import zipfile
 
 import openai
 import pytest
+from fastapi.testclient import TestClient
 
 import document_service as docsvc
 import main
@@ -155,3 +156,23 @@ def test_provider_errors_do_not_leak_details():
     with pytest.raises(AIError) as e:
         svc.generate("x")
     assert e.value.status_code == 502 and "org_secret123" not in str(e.value)
+
+
+def test_error_pages_for_visitors_and_json_for_the_api(monkeypatch, tmp_path):
+    for code in (404, 500):
+        (tmp_path / f"{code}.html").write_text(f"page {code}")
+    monkeypatch.setattr(main, "FRONTEND_DIR", tmp_path)
+
+    def broken(*_):
+        raise RuntimeError("secret detail")
+
+    client = TestClient(main.app, raise_server_exceptions=False)
+    page = client.get("/nowhere")
+    assert page.status_code == 404 and (page.text == "page 404" or "Page not found" in page.text)
+    assert client.get("/api/nowhere").json() == {"detail": "Not Found"}
+
+    monkeypatch.setattr(main, "_reject", broken)
+    assert client.get("/").status_code == 500 and client.get("/").text == "page 500"
+    api = client.get("/api/health")
+    assert api.status_code == 500 and "secret" not in api.text and api.json()["detail"]
+    assert api.headers["x-content-type-options"] == "nosniff"

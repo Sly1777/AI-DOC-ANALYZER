@@ -5,11 +5,13 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartParser
 
 import document_service as docsvc
@@ -111,6 +113,27 @@ app.add_middleware(
 @app.exception_handler(AIError)
 async def ai_error_handler(_, exc: AIError):
     return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+
+
+def _error_page(request: Request, status: int) -> FileResponse | None:
+    """The website's own error page. API callers get JSON instead."""
+    page = FRONTEND_DIR / f"{status}.html"
+    if request.url.path.startswith("/api/") or not page.is_file():
+        return None
+    return FileResponse(page, status_code=status, headers=SECURITY_HEADERS)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, exc: StarletteHTTPException):
+    return _error_page(request, exc.status_code) or await http_exception_handler(request, exc)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_handler(request: Request, _):
+    return _error_page(request, 500) or JSONResponse(
+        status_code=500, content={"detail": "Something went wrong on our side. Please try again."},
+        headers=SECURITY_HEADERS,
+    )
 
 
 class ChunkModel(BaseModel):
